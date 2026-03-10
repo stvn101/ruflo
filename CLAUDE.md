@@ -1,8 +1,10 @@
-# Claude Code Configuration - Ruflo v3.5
+# Claude Code Configuration - Ruflo v3.5.2
 
-> **Ruflo v3.5** (2026-02-27) — First major stable release. Formerly "Claude Flow".
+> **Ruflo v3.5.2** (2026-03-10) — Latest stable release. Formerly "Claude Flow".
 > 5,800+ commits, 55 alpha iterations, 215 MCP tools, 60+ agents, 8 AgentDB controllers.
-> Packages: `@claude-flow/cli@3.5.0`, `claude-flow@3.5.0`, `ruflo@3.5.0`
+> Packages: `@claude-flow/cli@3.5.2`, `claude-flow@3.5.2`, `ruflo@3.5.2`
+>
+> **v3.5.2 additions**: RVFA appliance system (Phase 3-4) — GGUF engine, Ed25519 signing, IPFS distribution, hot-patch (ADR-058). RVF native storage + security hardening (ADR-057).
 
 ## Behavioral Rules (Always Enforced)
 
@@ -38,12 +40,37 @@
 
 | Package | Path | Purpose |
 |---------|------|---------|
-| `@claude-flow/cli` | `v3/@claude-flow/cli/` | CLI entry point (26 commands) |
+| `@claude-flow/cli` | `v3/@claude-flow/cli/` | CLI entry point (27+ commands) |
 | `@claude-flow/codex` | `v3/@claude-flow/codex/` | Dual-mode Claude + Codex collaboration |
 | `@claude-flow/guidance` | `v3/@claude-flow/guidance/` | Governance control plane |
 | `@claude-flow/hooks` | `v3/@claude-flow/hooks/` | 17 hooks + 12 workers |
 | `@claude-flow/memory` | `v3/@claude-flow/memory/` | AgentDB + HNSW search |
 | `@claude-flow/security` | `v3/@claude-flow/security/` | Input validation, CVE remediation |
+
+### Repository Layout
+
+```
+/                         # Root: umbrella package (claude-flow@3.5.2)
+├── v3/                   # V3 monorepo
+│   ├── @claude-flow/     # All V3 packages
+│   │   ├── cli/          # Main CLI (src/commands/, src/appliance/, src/ruvector/)
+│   │   ├── security/     # InputValidator, PathValidator, SafeExecutor, etc.
+│   │   ├── guidance/     # Governance control plane
+│   │   ├── hooks/        # 17 hooks + 12 background workers
+│   │   ├── memory/       # AgentDB + HNSW vector search
+│   │   ├── shared/       # Shared types and utilities
+│   │   └── embeddings/   # Vector embeddings (sql.js, HNSW, hyperbolic)
+│   ├── agents/           # Agent YAML definitions (architect, coder, reviewer, …)
+│   ├── src/              # V3 domain source (agent-lifecycle, coordination, memory, …)
+│   └── __tests__/        # V3 integration tests
+├── ruflo/                # ruflo npm package (thin wrapper → @claude-flow/cli)
+├── packages/coflow/      # coflow package
+├── v2/                   # Legacy V2 source (reference only)
+├── agents/               # Top-level agent skill files
+├── bin/                  # CLI entry binaries
+├── docs/                 # Documentation (ADRs in v3/docs/adr/)
+└── scripts/              # Utility scripts
+```
 
 ## Concurrency: 1 MESSAGE = ALL RELATED OPERATIONS
 
@@ -70,16 +97,18 @@
 - MUST call MCP tools AND Task tool in ONE message for complex work
 - Always call MCP first, then IMMEDIATELY call Task tool to spawn agents
 
-### 3-Tier Model Routing (ADR-026)
+### 4-Tier Model Routing (ADR-026, extended in ADR-058)
 
 | Tier | Handler | Latency | Cost | Use Cases |
 |------|---------|---------|------|-----------|
 | **1** | Agent Booster (WASM) | <1ms | $0 | Simple transforms (var→const, add types, etc.) — **Skip LLM entirely** |
-| **2** | Haiku | ~500ms | $0.0002 | Simple tasks, low complexity (<30%) |
-| **3** | Sonnet/Opus | 2-5s | $0.003-0.015 | Complex reasoning, architecture, security (>30%) |
+| **2** | ruvLLM / local GGUF | ~200ms | $0 | Routing, classification, offline inference |
+| **3** | Haiku | ~500ms | $0.0002 | Simple tasks, low complexity (<30%) |
+| **4** | Sonnet/Opus | 2-5s | $0.003-0.015 | Complex reasoning, architecture, security (>30%) |
 
 - Always check for `[AGENT_BOOSTER_AVAILABLE]` or `[TASK_MODEL_RECOMMENDATION]` before spawning agents
 - Use Edit tool directly when `[AGENT_BOOSTER_AVAILABLE]` — intent types: `var-to-const`, `add-types`, `add-error-handling`, `async-await`, `add-logging`, `remove-console`
+- Tier 2 (ruvLLM) is only available when GGUF models are present in the configured `modelsDir`
 
 ## Swarm Configuration & Anti-Drift
 
@@ -365,37 +394,53 @@ This project is configured with Claude Flow V3 (Anti-Drift Defaults):
 | `deployment` | 5 | Deployment management (deploy, rollback, status, environments, release) |
 | `embeddings` | 4 | Vector embeddings (embed, batch, search, init) - 75x faster with agentic-flow |
 | `claims` | 4 | Claims-based authorization (check, grant, revoke, list) |
+| `appliance` | 8 | RVFA self-contained appliance (build, inspect, verify, extract, run, sign, publish, update) |
 | `migrate` | 5 | V2 to V3 migration with rollback support |
 | `process` | 4 | Background process management |
-| `doctor` | 1 | System diagnostics with health checks |
+| `doctor` | 1 | System diagnostics with health checks (includes agentic-flow check) |
 | `completions` | 4 | Shell completions (bash, zsh, fish, powershell) |
 
 ### Quick CLI Examples
 
+All commands work via any of the three package aliases:
+
+```bash
+npx ruflo@latest <command>        # preferred branding
+npx claude-flow@latest <command>  # umbrella alias
+npx @claude-flow/cli@latest <command>  # direct CLI package
+```
+
 ```bash
 # Initialize project
-npx claude-flow@v3alpha init --wizard
+npx ruflo@latest init --wizard
 
 # Start daemon with background workers
-npx claude-flow@v3alpha daemon start
+npx ruflo@latest daemon start
 
 # Spawn an agent
-npx claude-flow@v3alpha agent spawn -t coder --name my-coder
+npx ruflo@latest agent spawn -t coder --name my-coder
 
 # Initialize swarm
-npx claude-flow@v3alpha swarm init --v3-mode
+npx ruflo@latest swarm init --v3-mode
 
 # Search memory (HNSW-indexed)
-npx claude-flow@v3alpha memory search -q "authentication patterns"
+npx ruflo@latest memory search -q "authentication patterns"
 
-# System diagnostics
-npx claude-flow@v3alpha doctor --fix
+# System diagnostics (includes agentic-flow + ruvLLM checks)
+npx ruflo@latest doctor --fix
 
 # Security scan
-npx claude-flow@v3alpha security scan --depth full
+npx ruflo@latest security scan --depth full
 
 # Performance benchmark
-npx claude-flow@v3alpha performance benchmark --suite all
+npx ruflo@latest performance benchmark --suite all
+
+# Build a self-contained appliance
+npx ruflo@latest appliance build --name my-app --profile hybrid
+
+# Sign and publish an appliance
+npx ruflo@latest appliance sign ./my-app.rvf --key ./signing-key.pem
+npx ruflo@latest appliance publish ./my-app.rvf
 ```
 
 ## Headless Background Instances (claude -p)
@@ -718,6 +763,75 @@ The 4-step intelligence pipeline:
 3. **DISTILL** — Extract key learnings via LoRA
 4. **CONSOLIDATE** — Prevent catastrophic forgetting via EWC++
 
+## RVFA Appliance System (ADR-058)
+
+Self-contained Ruflo appliances packed in the `.rvf` binary format. Each appliance bundles agents, models, config, and runtime into a single portable file.
+
+### RVFA Binary Format
+
+```
+[4B magic "RVFA"] [4B version u32LE] [4B header_len u32LE]
+[header JSON]     [section data ...]  [32B SHA256 footer]
+```
+
+Profiles: `cloud` | `hybrid` | `offline`
+Sections: `agents`, `models`, `config`, `runtime`, `plugins`
+
+### Ed25519 Code Signing (ADR-058 Phase 3)
+
+```bash
+# Generate a signing key pair
+npx ruflo appliance sign --keygen --output ./my-key
+
+# Sign an appliance
+npx ruflo appliance sign ./my-app.rvf --key ./my-key.pem --signer "Team Name"
+
+# Verify signature
+npx ruflo appliance verify ./my-app.rvf --public-key ./my-key.pub.pem
+```
+
+### IPFS Distribution & Hot-Patch (ADR-058 Phase 4)
+
+```bash
+# Publish appliance to IPFS via Pinata
+npx ruflo appliance publish ./my-app.rvf --name "my-app" --version "1.0.0"
+
+# Create a hot-patch (RVFP binary format)
+npx ruflo appliance update ./my-app.rvf --section agents --data ./new-agents.tar.gz
+
+# Apply a patch (with automatic backup + rollback)
+npx ruflo appliance update ./my-app.rvf --patch ./my-app.rvfp --backup
+```
+
+Source files:
+- `v3/@claude-flow/cli/src/appliance/rvfa-format.ts` — Binary read/write
+- `v3/@claude-flow/cli/src/appliance/rvfa-signing.ts` — Ed25519 sign/verify
+- `v3/@claude-flow/cli/src/appliance/rvfa-distribution.ts` — IPFS publish + RVFP hot-patch
+- `v3/@claude-flow/cli/src/appliance/rvfa-builder.ts` — Build appliances
+- `v3/@claude-flow/cli/src/appliance/rvfa-runner.ts` — Run appliances
+- `v3/@claude-flow/cli/src/appliance/ruvllm-bridge.ts` — Local GGUF inference
+- `v3/@claude-flow/cli/src/appliance/gguf-engine.ts` — GGUF model engine
+
+## ruvLLM Bridge (On-Device Inference)
+
+Provides local GGUF model inference as Tier 2 in the model routing hierarchy. Zero cloud dependency for routing and classification tasks.
+
+```typescript
+import { RuvllmBridge } from '@claude-flow/cli/appliance/ruvllm-bridge';
+
+const bridge = new RuvllmBridge({ modelsDir: './models', contextSize: 4096 });
+await bridge.initialize();
+
+const result = await bridge.generate({ prompt: "Classify this task:", maxTokens: 128 });
+```
+
+Key features:
+- **Auto-discovery**: Scans `modelsDir` for `.gguf` files
+- **KV-cache persistence**: Saves context as RVF for re-use
+- **Graceful degradation**: Falls back to cloud API when no models present
+- **Streaming**: Supports token streaming via `stream: true`
+- **3-tier routing**: Tier 1 (Agent Booster WASM) → Tier 2 (ruvLLM local) → Tier 3 (cloud API)
+
 ## Embeddings Package (v3.0.0-alpha.12)
 
 Features:
@@ -747,13 +861,14 @@ Features:
 
 | Metric | Target | Status |
 |--------|--------|--------|
-| HNSW Search | 150x-12,500x faster | **Implemented** (persistent) |
-| Memory Reduction | 50-75% with quantization | **Implemented** (3.92x Int8) |
-| SONA Integration | Pattern learning | **Implemented** (ReasoningBank) |
+| HNSW Search | 150x-12,500x faster | **Achieved** (persistent) |
+| Memory Reduction | 50-75% with quantization | **Achieved** (3.92x Int8) |
+| SONA Integration | Pattern learning | **Achieved** (ReasoningBank) |
 | Flash Attention | 2.49x-7.47x speedup | In progress |
-| MCP Response | <100ms | Achieved |
-| CLI Startup | <500ms | Achieved |
+| MCP Response | <100ms | **Achieved** |
+| CLI Startup | <500ms | **Achieved** |
 | SONA Adaptation | <0.05ms | In progress |
+| Local inference (ruvLLM) | ~200ms | **Achieved** (GGUF Tier 2) |
 
 ## Environment Variables
 
@@ -779,7 +894,7 @@ CLAUDE_FLOW_MEMORY_PATH=./data/memory
 
 ## Doctor Health Checks
 
-Run `npx claude-flow@v3alpha doctor` to check:
+Run `npx ruflo@latest doctor` to check:
 - Node.js version (20+)
 - npm version (9+)
 - Git installation
@@ -790,20 +905,22 @@ Run `npx claude-flow@v3alpha doctor` to check:
 - MCP servers
 - Disk space
 - TypeScript installation
+- **agentic-flow** integration (filesystem-based, ESM-compatible — new in v3.5.0)
+- **ruvLLM** local model availability (checks configured `modelsDir`)
 
 ## Quick Setup
 
 ```bash
 # Add MCP servers
-claude mcp add claude-flow npx claude-flow@v3alpha mcp start
+claude mcp add claude-flow npx ruflo@latest mcp start
 claude mcp add ruv-swarm npx ruv-swarm mcp start  # Optional
 claude mcp add flow-nexus npx flow-nexus@latest mcp start  # Optional
 
 # Start daemon
-npx claude-flow@v3alpha daemon start
+npx ruflo@latest daemon start
 
 # Run doctor
-npx claude-flow@v3alpha doctor --fix
+npx ruflo@latest doctor --fix
 ```
 
 ## Claude Code vs MCP Tools
@@ -838,25 +955,25 @@ npx claude-flow@v3alpha doctor --fix
 ```bash
 # STEP 1: Build and publish CLI
 cd v3/@claude-flow/cli
-npm version 3.0.0-alpha.XXX --no-git-tag-version
+npm version 3.5.X --no-git-tag-version
 npm run build
-npm publish --tag alpha
-npm dist-tag add @claude-flow/cli@3.0.0-alpha.XXX latest
+npm publish --tag latest
+npm dist-tag add @claude-flow/cli@3.5.X alpha
 
 # STEP 2: Publish claude-flow umbrella
-cd /workspaces/claude-flow
-npm version 3.0.0-alpha.XXX --no-git-tag-version
-npm publish --tag v3alpha
+cd /home/user/ruflo          # repo root
+npm version 3.5.X --no-git-tag-version
+npm publish --tag latest
 
 # STEP 3: Update ALL claude-flow umbrella tags (CRITICAL - DON'T SKIP!)
-npm dist-tag add claude-flow@3.0.0-alpha.XXX latest
-npm dist-tag add claude-flow@3.0.0-alpha.XXX alpha
+npm dist-tag add claude-flow@3.5.X alpha
+npm dist-tag add claude-flow@3.5.X v3alpha
 
 # STEP 4: Publish ruflo umbrella (CRITICAL - DON'T FORGET!)
-cd /workspaces/claude-flow/ruflo
-npm version 3.0.0-alpha.XXX --no-git-tag-version
-npm publish --tag alpha
-npm dist-tag add ruflo@3.0.0-alpha.XXX latest
+cd /home/user/ruflo/ruflo
+npm version 3.5.X --no-git-tag-version
+npm publish --tag latest
+npm dist-tag add ruflo@3.5.X alpha
 ```
 
 **Verification (run before telling user):**
