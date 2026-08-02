@@ -5,8 +5,63 @@
  * Created with ❤️ by ruv.io
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
 import type { Command, CommandContext, CommandResult } from '../types.js';
 import { output } from '../output.js';
+
+const CONFIG_FILE = 'claude-flow.config.json';
+
+const ENV_VAR_MAP: Record<string, string> = {
+  anthropic: 'ANTHROPIC_API_KEY',
+  openrouter: 'OPENROUTER_API_KEY',
+  openai: 'OPENAI_API_KEY',
+  google: 'GOOGLE_API_KEY',
+  ollama: '',
+};
+
+interface ProviderEntry {
+  name: string;
+  priority: number;
+  enabled: boolean;
+  model?: string;
+  endpoint?: string;
+}
+
+interface ClaudeFlowConfig {
+  version?: string;
+  providers?: ProviderEntry[];
+  [key: string]: unknown;
+}
+
+function readConfig(configPath: string): ClaudeFlowConfig {
+  if (fs.existsSync(configPath)) {
+    try {
+      return JSON.parse(fs.readFileSync(configPath, 'utf-8')) as ClaudeFlowConfig;
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function writeConfig(configPath: string, config: ClaudeFlowConfig): void {
+  fs.writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n', 'utf-8');
+}
+
+function upsertEnvVar(envPath: string, key: string, value: string): void {
+  let content = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf-8') : '';
+  const lines = content.split('\n');
+  const idx = lines.findIndex(l => l.startsWith(`${key}=`) || l.startsWith(`${key} =`));
+  const newLine = `${key}=${value}`;
+  if (idx >= 0) {
+    lines[idx] = newLine;
+  } else {
+    if (content.length > 0 && !content.endsWith('\n')) content += '\n';
+    lines.push(newLine);
+  }
+  fs.writeFileSync(envPath, lines.join('\n'), 'utf-8');
+}
 
 // List subcommand
 const listCommand: Command = {
@@ -63,9 +118,10 @@ const configureCommand: Command = {
     { command: 'claude-flow providers configure -p anthropic -m claude-3.5-sonnet', description: 'Set default model' },
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
-    const provider = ctx.flags.provider as string;
-    const hasKey = ctx.flags.key as string;
-    const model = ctx.flags.model as string;
+    const provider = (ctx.flags.provider as string || '').toLowerCase();
+    const apiKey = ctx.flags.key as string | undefined;
+    const model = ctx.flags.model as string | undefined;
+    const endpoint = ctx.flags.endpoint as string | undefined;
 
     if (!provider) {
       output.printError('Provider name is required');
@@ -78,16 +134,66 @@ const configureCommand: Command = {
 
     const spinner = output.createSpinner({ text: 'Updating configuration...', spinner: 'dots' });
     spinner.start();
-    await new Promise(r => setTimeout(r, 500));
+
+    const cwd = process.cwd();
+    const configPath = path.join(cwd, CONFIG_FILE);
+    const envPath = path.join(cwd, '.env');
+
+    // Update claude-flow.config.json
+    const config = readConfig(configPath);
+    if (!config.providers) config.providers = [];
+
+    const existing = config.providers.find((p: ProviderEntry) => p.name === provider);
+    if (existing) {
+      existing.enabled = true;
+      if (model) existing.model = model;
+      if (endpoint) existing.endpoint = endpoint;
+    } else {
+      const entry: ProviderEntry = {
+        name: provider,
+        priority: config.providers.length + 1,
+        enabled: true,
+      };
+      if (model) entry.model = model;
+      if (endpoint) entry.endpoint = endpoint;
+      config.providers.push(entry);
+    }
+
+    try {
+      writeConfig(configPath, config);
+    } catch (err) {
+      spinner.fail('Failed to write config file');
+      output.printError(`Could not write ${CONFIG_FILE}: ${(err as Error).message}`);
+      return { success: false, exitCode: 1 };
+    }
+
+    // Write API key to .env (never to the JSON config)
+    const envVar = ENV_VAR_MAP[provider];
+    if (apiKey && envVar) {
+      try {
+        upsertEnvVar(envPath, envVar, apiKey);
+      } catch (err) {
+        spinner.fail('Failed to write .env file');
+        output.printError(`Could not write .env: ${(err as Error).message}`);
+        return { success: false, exitCode: 1 };
+      }
+    }
+
     spinner.succeed('Configuration updated');
+
+    const maskedKey = apiKey ? '••••••••' + apiKey.slice(-4) : '(unchanged)';
+    const envNote = apiKey && envVar ? `.env → ${envVar}` : apiKey ? '(no env var mapping for this provider)' : '';
 
     output.writeln();
     output.printBox([
-      `Provider: ${provider}`,
-      `API Key: ${hasKey ? '••••••••' + (hasKey as string).slice(-4) : 'Not set'}`,
-      `Model: ${model || 'Default'}`,
-      `Status: Active`,
-    ].join('\n'), 'Configuration');
+      `Provider:  ${provider}`,
+      `Enabled:   true`,
+      `API Key:   ${maskedKey}`,
+      envNote ? `Stored in: ${envNote}` : '',
+      `Model:     ${model || '(default)'}`,
+      endpoint ? `Endpoint:  ${endpoint}` : '',
+      `Config:    ${configPath}`,
+    ].filter(Boolean).join('\n'), 'Configuration');
 
     return { success: true };
   },
